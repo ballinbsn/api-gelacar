@@ -37,7 +37,7 @@ export function openDb(dataDir) {
       personalization_complete INTEGER NOT NULL DEFAULT 0,
       tracking TEXT,
       client TEXT,
-      gateway TEXT NOT NULL DEFAULT 'adex',
+      gateway TEXT NOT NULL DEFAULT 'mangofy',
       gateway_id TEXT,
       pix_code TEXT,
       pix_expires_at TEXT,

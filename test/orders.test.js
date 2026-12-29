@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestApp, checkoutBody, unit, sign, P1, P2, pix5 } from './helpers.js';
+import { startTestApp, checkoutBody, unit, P1, P2, pix5 } from './helpers.js';
 
-test('cria pedido Pix, grava personalização de cada unidade e envia ao Adex o valor correto', async () => {
+test('cria pedido Pix, grava personalização de cada unidade e envia ao MangoFy o valor correto', async () => {
   const t = await startTestApp();
   try {
     const body = checkoutBody({
@@ -17,14 +17,15 @@ test('cria pedido Pix, grava personalização de cada unidade e envia ao Adex o 
     assert.equal(r.json.gatewayId, 'tx-1');
     assert.ok(r.json.pix.url.startsWith('0002'));
 
-    // Adex recebeu: preço de 2 un + SEDEX - Pix 5% - cupom 10%, em reais, external_id e postback do NOVO domínio
+    // MangoFy recebeu: preço de 2 un + SEDEX - Pix 5% - cupom 10%, em reais, external_id e postback do NOVO domínio
     const total2 = P2 + 1939 - pix5(P2) - Math.round(P2 * 0.1);
-    const sent = t.calls.adexCreate[0].body;
-    assert.equal(sent.amount, Number((total2 / 100).toFixed(2)));
-    assert.equal(sent.external_id, r.json.orderId);
-    assert.equal(sent.postbackUrl, 'https://novo-dominio.test/api/webhooks/adex');
-    assert.equal(sent.customer.document.type, 'cpf');
-    assert.equal(t.calls.adexCreate[0].headers['x-public-key'], 'pk_test');
+    const sent = t.calls.gwCreate[0].body;
+    assert.equal(sent.payment_amount, total2);
+    assert.equal(sent.external_code, r.json.orderId);
+    assert.equal(sent.postback_url, 'https://api-nova.test/api/webhooks/mangofy');
+    assert.equal(sent.customer.document, '52998224725');
+    assert.equal(sent.customer.phone, '5511987654321');
+    assert.equal(t.calls.gwCreate[0].headers['Store-Code'], 'store_test');
 
     const o = t.orders.getOrder(r.json.orderId);
     assert.equal(o.amount_cents, total2);
@@ -53,7 +54,7 @@ test('mesma tentativa (duplo clique/reenvio) não duplica pedido nem cobrança',
     assert.equal(a.json.orderId, b.json.orderId);
     const again = await t.post('/api/public/create-payment', body);
     assert.equal(again.json.orderId, a.json.orderId);
-    assert.equal(t.calls.adexCreate.length, 1);
+    assert.equal(t.calls.gwCreate.length, 1);
     assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM orders').get().n, 1);
   } finally {
     await t.close();
@@ -76,7 +77,7 @@ test('rejeita valor adulterado, cupom inválido, documento inválido e cartão',
     card.paymentMethod = 'CREDIT_CARD';
     r = await t.post('/api/public/create-payment', card);
     assert.equal(r.json.code, 'payment_method_unavailable');
-    assert.equal(t.calls.adexCreate.length, 0);
+    assert.equal(t.calls.gwCreate.length, 0);
   } finally {
     await t.close();
   }
@@ -85,12 +86,12 @@ test('rejeita valor adulterado, cupom inválido, documento inválido e cartão',
 test('recusa a cobrança se o valor embutido no Pix divergir do pedido (reais x centavos)', async () => {
   const t = await startTestApp();
   try {
-    t.adexState.amountMultiplier = 100; // simula a Adex interpretando "reais" como centavos
+    t.gwState.amountMultiplier = 100; // simula a MangoFy interpretando "reais" como centavos
     const r = await t.post('/api/public/create-payment', checkoutBody());
     assert.equal(r.status, 502);
     assert.equal(r.json.code, 'gateway_error');
     // tentativa pode ser refeita depois de corrigir a configuração
-    t.adexState.amountMultiplier = 1;
+    t.gwState.amountMultiplier = 1;
     const retry = await t.post('/api/public/create-payment', checkoutBody());
     assert.equal(retry.status, 200);
   } finally {
@@ -98,26 +99,24 @@ test('recusa a cobrança se o valor embutido no Pix divergir do pedido (reais x 
   }
 });
 
-test('webhook: assinatura inválida é rejeitada; válido confirma, e reenvio não duplica Purchase/UTMify', async () => {
+test('webhook: o corpo nunca decide sozinho; confirma, e reenvio não duplica Purchase/UTMify', async () => {
   const t = await startTestApp();
   try {
     const created = (await t.post('/api/public/create-payment', checkoutBody())).json;
     assert.equal(t.calls.meta.length, 0);
 
-    const payload = JSON.stringify({ event: 'pix.paid', data: { transaction_id: created.gatewayId } });
-    let r = await t.post('/api/webhooks/adex', null, { 'x-webhook-signature': sign(payload, 'chave-errada') }, payload);
-    assert.equal(r.status, 401);
-
-    t.adexState.status = 'pending';
-    r = await t.post('/api/webhooks/adex', null, { 'x-webhook-signature': sign(payload) }, payload);
+    const payload = JSON.stringify({ event: 'pix.paid', payment_code: created.gatewayId });
+    let r;
+    t.gwState.status = 'pending';
+    r = await t.post('/api/webhooks/mangofy', null, {}, payload);
     assert.equal(r.status, 200);
     await new Promise((res) => setTimeout(res, 50));
     assert.equal(t.orders.getOrder(created.orderId).status, 'PENDING'); // o corpo nunca decide: a consulta diz pendente
     assert.equal(t.calls.meta.length, 0);
 
-    t.adexState.status = 'paid';
+    t.gwState.status = 'paid';
     for (let i = 0; i < 3; i++) {
-      r = await t.post('/api/webhooks/adex', null, { 'x-webhook-signature': sign(payload) }, payload);
+      r = await t.post('/api/webhooks/mangofy', null, {}, payload);
       assert.equal(r.status, 200);
       await new Promise((res) => setTimeout(res, 80));
     }
@@ -161,7 +160,7 @@ test('consulta do navegador confirma o pagamento e o navegador não consegue for
     assert.equal(ev.user_data.fbc.startsWith('fb.1.'), true);
     assert.notEqual(ev.user_data.em[0], 'a@b.com'); // hasheado
 
-    t.adexState.status = 'paid';
+    t.gwState.status = 'paid';
     await new Promise((res) => setTimeout(res, 3100)); // intervalo mínimo entre consultas por pedido
     r = await t.post('/api/public/check-payment-status', { orderId: created.orderId, gatewayId: created.gatewayId });
     assert.deepEqual(r.json, { status: 'PAID' });
@@ -205,7 +204,7 @@ test('painel de pedidos exige token', async () => {
   }
 });
 
-test('Pix de teste: exige token, valida valor, cria na Adex e NÃO dispara Meta/UTMify ao ser pago', async () => {
+test('Pix de teste: exige token, valida valor, cria na MangoFy e NÃO dispara Meta/UTMify ao ser pago', async () => {
   const t = await startTestApp();
   try {
     assert.equal((await t.post('/api/admin/test-pix', { amountCents: 100 })).status, 401);
@@ -214,10 +213,10 @@ test('Pix de teste: exige token, valida valor, cria na Adex e NÃO dispara Meta/
     const r = await t.post('/api/admin/test-pix', { amountCents: 100 }, auth);
     assert.equal(r.status, 200, r.text);
     assert.match(r.json.orderId, /^GCTEST/);
-    assert.equal(t.calls.adexCreate[0].body.amount, 1);
-    t.adexState.status = 'paid';
-    const payload = JSON.stringify({ event: 'pix.paid', data: { transaction_id: r.json.gatewayId } });
-    await t.post('/api/webhooks/adex', null, { 'x-webhook-signature': sign(payload) }, payload);
+    assert.equal(t.calls.gwCreate[0].body.payment_amount, 100);
+    t.gwState.status = 'paid';
+    const payload = JSON.stringify({ event: 'pix.paid', payment_code: r.json.gatewayId });
+    await t.post('/api/webhooks/mangofy', null, {}, payload);
     await new Promise((res) => setTimeout(res, 100));
     assert.equal(t.orders.getOrder(r.json.orderId).status, 'PAID');
     assert.equal(t.calls.meta.length, 0);

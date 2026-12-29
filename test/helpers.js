@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { createApp } from '../server/app.js';
 import { loadConfig } from '../server/config.js';
-import { createAdexClient } from '../server/adex.js';
+import { createMangofyClient } from '../server/mangofy.js';
 import { createMetaClient } from '../server/meta.js';
 import { createUtmifyClient } from '../server/utmify.js';
 import { openDb } from '../server/db.js';
@@ -21,22 +21,22 @@ export function fakePixCode(amountReais) {
   return f('00', '01') + f('54', amountReais.toFixed(2)) + f('58', 'BR') + '6304ABCD';
 }
 
-// Sobe o app com Adex/Meta/UTMify falsos (nenhuma chamada real de rede).
+// Sobe o app com MangoFy/Meta/UTMify falsos (nenhuma chamada real de rede).
 export async function startTestApp(overrides = {}) {
-  const calls = { adexCreate: [], adexGet: [], meta: [], utmify: [] };
-  const adexState = { status: 'pending', amountMultiplier: 1 };
+  const calls = { gwCreate: [], gwGet: [], meta: [], utmify: [] };
+  const gwState = { status: 'pending', amountMultiplier: 1 };
 
-  const adexFetch = async (url, init = {}) => {
+  const gwFetch = async (url, init = {}) => {
     const res = (obj, status = 200) => ({ ok: status < 400, status, json: async () => obj });
     if (init.method === 'POST') {
       const body = JSON.parse(init.body);
-      calls.adexCreate.push({ url, headers: init.headers, body });
-      const amount = Number(body.amount) * adexState.amountMultiplier;
-      return res({ success: true, transaction: { id: `tx-${calls.adexCreate.length}`, status: 'pending' }, pix: { qrCode: fakePixCode(amount), expiresAt: '2030-01-01T00:00:00Z' } });
+      calls.gwCreate.push({ url, headers: init.headers, body });
+      const reais = (body.payment_amount * gwState.amountMultiplier) / 100;
+      return res({ payment_code: `tx-${calls.gwCreate.length}`, payment_status: 'pending', pix: { pix_qrcode_text: fakePixCode(reais), pix_expires_at: '2030-01-01T00:00:00Z' } });
     }
-    const id = new URL(url).searchParams.get('transaction_id');
-    calls.adexGet.push(id);
-    return res({ transaction: { id, status: adexState.status } });
+    const id = url.split('/').pop();
+    calls.gwGet.push(id);
+    return res({ data: { payment_code: id, payment_status: gwState.status } });
   };
   const metaFetch = async (url, init) => {
     calls.meta.push({ url, body: JSON.parse(init.body) });
@@ -49,8 +49,9 @@ export async function startTestApp(overrides = {}) {
 
   const config = loadConfig({
     SITE_URL: 'https://novo-dominio.test',
-    ADEX_PUBLIC_KEY: 'pk_test',
-    ADEX_SECRET_KEY: SECRET,
+    MANGOFY_API_KEY: 'key_test',
+    MANGOFY_STORE_CODE: 'store_test',
+    PUBLIC_URL: 'https://api-nova.test',
     META_PIXEL_ID: '111222333444555',
     META_CAPI_TOKEN: 'token_test',
     UTMIFY_API_TOKEN: 'utmify_test',
@@ -64,7 +65,7 @@ export async function startTestApp(overrides = {}) {
     log: silent,
     deps: {
       db,
-      adex: createAdexClient(config.adex, { fetchImpl: adexFetch }),
+      gateway: createMangofyClient(config.gateway, { fetchImpl: gwFetch }),
       meta: createMetaClient(config.meta, { fetchImpl: metaFetch }),
       utmify: createUtmifyClient(config.utmify, { fetchImpl: utmifyFetch }),
     },
@@ -84,7 +85,7 @@ export async function startTestApp(overrides = {}) {
     }
     return { status: r.status, json, text };
   };
-  return { base, server, db, orders, calls, adexState, post, close: () => new Promise((r) => server.close(r)) };
+  return { base, server, db, orders, calls, gwState, post, close: () => new Promise((r) => server.close(r)) };
 }
 
 const unit = (o = {}) => ({ view: 'front', category: 'pickup', brand: 'Toyota', model: 'Hilux 8ª geração', year: '2022', color: 'Preto', plateName: 'JOAO', manual: false, ...o });

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { priceOrder, kitPrice, OrderError } from '../server/pricing.js';
 import { parseUnitText, buildUnits } from '../server/personalization.js';
 import { emvAmountCents } from '../server/emv.js';
-import { mapAdexStatus, verifyAdexSignature } from '../server/adex.js';
+import { mapStatus } from '../server/mangofy.js';
 import { buildUserData } from '../server/meta.js';
 import { isValidCpf, isValidCnpj } from '../server/orders.js';
-import { PRODUCT_ID, fakePixCode, sign, P1, P2, pix5 } from './helpers.js';
+import { PRODUCT_ID, fakePixCode, P1, P2, pix5 } from './helpers.js';
 
 const item = (o = {}) => ({ id: PRODUCT_ID, quantity: 1, ...o });
 
@@ -61,20 +61,13 @@ test('EMV: lê o valor do Pix', () => {
   assert.equal(emvAmountCents('lixo'), null);
 });
 
-test('status Adex → status do site', () => {
-  assert.equal(mapAdexStatus('PAID'), 'PAID');
-  assert.equal(mapAdexStatus('approved'), 'PAID');
-  assert.equal(mapAdexStatus('expired'), 'FAILED');
-  assert.equal(mapAdexStatus('refunded'), 'CHARGEBACK');
-  assert.equal(mapAdexStatus('pending'), 'PENDING');
-  assert.equal(mapAdexStatus(undefined), 'PENDING');
-});
-
-test('assinatura do webhook: corpo cru ou JSON re-serializado', () => {
-  const body = JSON.stringify({ event: 'x', data: { transaction_id: '1' } });
-  assert.equal(verifyAdexSignature({ header: sign(body), secret: 'sk_test_secret', rawBody: body, parsedBody: JSON.parse(body) }), true);
-  assert.equal(verifyAdexSignature({ header: sign(body, 'outra'), secret: 'sk_test_secret', rawBody: body }), false);
-  assert.equal(verifyAdexSignature({ header: undefined, secret: 'sk_test_secret', rawBody: body }), false);
+test('status MangoFy → status do site', () => {
+  assert.equal(mapStatus('PAID'), 'PAID');
+  assert.equal(mapStatus('approved'), 'PAID');
+  assert.equal(mapStatus('expired'), 'FAILED');
+  assert.equal(mapStatus('refunded'), 'CHARGEBACK');
+  assert.equal(mapStatus('pending'), 'PENDING');
+  assert.equal(mapStatus(undefined), 'PENDING');
 });
 
 import nodeCrypto from 'node:crypto';

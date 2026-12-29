@@ -1,12 +1,14 @@
 // Toda a configuração vem do ambiente (.env). Nada daqui é herdado da operação original.
 const bool = (v, d) => (v === undefined || v === '' ? d : /^(1|true|yes|sim)$/i.test(String(v)));
 const str = (v) => (v === undefined ? '' : String(v).trim());
+// valores-modelo (TROCAR_...) contam como vazios até o dono trocar
+const secret = (v) => (/TROCAR|PREENCHER/i.test(String(v ?? '')) ? '' : str(v));
 const withProto = (v) => (v && !/^https?:\/\//i.test(v) ? `https://${v}` : v);
 
 export function loadConfig(env = process.env) {
   const siteUrl = str(env.SITE_URL).replace(/\/+$/, '');
-  // Nomes do template Adex/Railway: PUBLIC_URL = endereço público da API; FUNNEL_URL = domínio do site (páginas).
-  const publicUrl = withProto(str(env.PUBLIC_URL)).replace(/\/+$/, '') || siteUrl;
+  // endereço público DESTA API (nunca o do site), para onde a MangoFy manda o aviso de pagamento
+  const apiUrl = (withProto(str(env.PUBLIC_URL)) || withProto(str(env.RAILWAY_PUBLIC_DOMAIN))).replace(/\/+$/, '') || siteUrl;
   return {
     port: Number(env.PORT) || 3000,
     // URL pública do novo domínio. Vazia = deduzida de cada requisição (útil em testes locais).
@@ -18,20 +20,16 @@ export function loadConfig(env = process.env) {
     dataDir: str(env.DATA_DIR) || './data',
     adminToken: str(env.ADMIN_TOKEN),
 
-    adex: {
-      publicKey: str(env.ADEX_PUBLIC_KEY),
-      secretKey: str(env.ADEX_SECRET_KEY),
-      baseUrl: str(env.ADEX_BASE_URL) || 'https://api.adex.cash/functions/v1',
-      // URL que a Adex chama quando o Pix muda de status. Por padrão: SITE_URL + /api/webhooks/adex
-      webhookUrl: str(env.ADEX_WEBHOOK_URL) || (publicUrl ? `${publicUrl}/api/webhooks/adex` : ''),
-      // Segredo do webhook, se a Adex mostrar um separado; vazio = usa a secret key.
-      webhookSecret: str(env.ADEX_WEBHOOK_SECRET),
-      // A documentação da Adex é ambígua (reais x centavos). Padrão = reais, como no projeto da Bíblia.
-      amountUnit: str(env.ADEX_AMOUNT_UNIT) === 'cents' ? 'cents' : 'reais',
+    gateway: {
+      apiKey: secret(env.MANGOFY_API_KEY),
+      storeCode: secret(env.MANGOFY_STORE_CODE),
+      baseUrl: (str(env.MANGOFY_BASE) || 'https://checkout.mangofy.com.br').replace(/\/+$/, ''),
+      // URL que a MangoFy chama quando o Pix muda de status (vai em cada cobrança; não precisa cadastrar).
+      webhookUrl: str(env.MANGOFY_WEBHOOK_URL) || (apiUrl ? `${apiUrl}/api/webhooks/mangofy` : ''),
       // Confere o valor embutido no Pix (campo 54 do EMV) antes de mostrar o QR ao cliente.
-      verifyEmv: bool(env.ADEX_VERIFY_EMV, true),
-      // Modo de teste local: NÃO chama a Adex; gera um Pix fictício e permite simular o pagamento.
-      mock: bool(env.ADEX_MOCK, false),
+      verifyEmv: bool(env.VERIFY_EMV, true),
+      // Modo de teste local: NÃO chama a MangoFy; gera um Pix fictício e permite simular o pagamento.
+      mock: bool(env.GATEWAY_MOCK, false),
     },
 
     meta: {
@@ -43,8 +41,8 @@ export function loadConfig(env = process.env) {
 
     utmify: {
       pixelId: str(env.UTMIFY_PIXEL_ID), // pixel do navegador (script da UTMify)
-      apiToken: str(env.UTMIFY_API_TOKEN), // envio server-side de pedidos (opcional)
-      platform: str(env.UTMIFY_PLATFORM) || 'Adex',
+      apiToken: secret(env.UTMIFY_API_TOKEN), // envio server-side de pedidos (opcional)
+      platform: str(env.UTMIFY_PLATFORM).replace(/^adex$/i, '') || 'MangoFy',
     },
 
     debug: {
@@ -53,7 +51,7 @@ export function loadConfig(env = process.env) {
     },
 
     checkout: {
-      // O fluxo Adex implementado é Pix. Cartão fica oculto até existir integração própria.
+      // O fluxo implementado (MangoFy) é Pix. Cartão fica oculto até existir integração própria.
       cardEnabled: bool(env.CARD_ENABLED, false),
     },
   };

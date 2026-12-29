@@ -1,5 +1,5 @@
 // Envio server-side de pedidos para a UTMify (opcional: só roda com UTMIFY_API_TOKEN).
-// "waiting_payment" quando o Pix é gerado e "paid" quando a Adex confirma — mesmo orderId.
+// "waiting_payment" quando o Pix é gerado e "paid" quando a MangoFy confirma — mesmo orderId.
 const ORDERS_URL = 'https://api.utmify.com.br/api-credentials/orders';
 const fmt = (d) => new Date(d).toISOString().slice(0, 19).replace('T', ' ');
 
@@ -12,7 +12,7 @@ export function createUtmifyClient(cfg, { fetchImpl = fetch } = {}) {
       const t = order.tracking || {};
       const payload = {
         orderId: order.id,
-        platform: cfg.platform || 'Adex',
+        platform: cfg.platform || 'MangoFy',
         paymentMethod: 'pix',
         status,
         createdAt: fmt(order.created_at),

@@ -38,7 +38,7 @@ test('upload: aceita JPEG/PNG/WEBP pelo conteúdo, serve de volta e recusa o res
   }
 });
 
-test('pedido: foto fica ligada à unidade, aparece no título da Adex e não pode ser reaproveitada', async () => {
+test('pedido: foto fica ligada à unidade, aparece no título da MangoFy e não pode ser reaproveitada', async () => {
   const t = await startTestApp();
   try {
     const up = await (await send(t.base, JPEG, 'image/jpeg')).json();
@@ -48,7 +48,7 @@ test('pedido: foto fica ligada à unidade, aparece no título da Adex e não pod
     const o = t.orders.getOrder(r.json.orderId);
     assert.equal(o.units[0].photo_id, up.id);
     assert.ok(o.units[0].photo_url.endsWith(`/f/${up.id}`));
-    assert.ok(t.calls.adexCreate[0].body.items[0].title.includes(`foto:${up.id}`));
+    assert.ok(t.calls.gwCreate[0].body.items.map((i) => i.name).join(' | ').includes(`foto:${up.id}`));
     assert.equal(t.db.prepare('SELECT order_id FROM uploads WHERE id = ?').get(up.id).order_id, r.json.orderId);
     // segundo pedido tentando usar a mesma foto
     const again = await t.post('/api/public/create-payment', checkoutBody({ units: [unit({ photo: { id: up.id } })] }));
@@ -75,7 +75,7 @@ test('personalização nova: ano opcional e cor "Outra" com texto livre', async 
     assert.equal(o.units[0].year, '');
     assert.equal(o.units[0].complete, true);
     assert.equal(o.personalization_complete, true);
-    assert.ok(t.calls.adexCreate[0].body.items[0].title.includes('Azul petróleo Frente placa JOAO'));
+    assert.ok(t.calls.gwCreate[0].body.items.map((i) => i.name).join(' | ').includes('Azul petroleo Frente placa JOAO'));
   } finally {
     await t.close();
   }

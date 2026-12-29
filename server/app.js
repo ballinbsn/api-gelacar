@@ -6,7 +6,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.js';
 import { openDb } from './db.js';
-import { createAdexClient, verifyAdexSignature } from './adex.js';
+import { createMangofyClient } from './mangofy.js';
 import { createMetaClient, buildUserData, fbcFromClickId } from './meta.js';
 import { createUtmifyClient } from './utmify.js';
 import { createOrderService } from './orders.js';
@@ -28,10 +28,10 @@ const PAGES = {
 
 export function createApp({ config = loadConfig(), deps = {}, log = console } = {}) {
   const db = deps.db || openDb(config.dataDir);
-  const adex = deps.adex || createAdexClient(config.adex);
+  const gateway = deps.gateway || createMangofyClient(config.gateway);
   const meta = deps.meta || createMetaClient(config.meta);
   const utmify = deps.utmify || createUtmifyClient(config.utmify);
-  const orders = createOrderService({ config, db, adex, meta, utmify, log });
+  const orders = createOrderService({ config, db, gateway, meta, utmify, log });
 
   const app = express();
   app.disable('x-powered-by');
@@ -107,24 +107,33 @@ export function createApp({ config = loadConfig(), deps = {}, log = console } = 
     }
   });
 
-  // Webhook da Adex (postbackUrl). Responde rápido; a confirmação sempre vem da consulta autenticada.
-  app.post('/api/webhooks/adex', jsonBody, async (req, res) => {
-    const header = req.headers['x-webhook-signature'];
-    let signatureValid = null;
-    if (header) {
-      signatureValid = verifyAdexSignature({ header, secret: config.adex.webhookSecret || config.adex.secretKey, rawBody: req.rawBody, parsedBody: req.body });
-      if (!signatureValid) {
-        log.warn?.('[adex webhook] assinatura inválida');
-        return res.status(401).end();
-      }
-    }
+  // Postback da MangoFy. Ela não assina o aviso: o corpo nunca decide nada, só indica qual cobrança reconsultar.
+  app.post('/api/webhooks/mangofy', jsonBody, async (req, res) => {
     res.status(200).end();
     try {
-      const r = await orders.handleWebhook({ rawBody: req.rawBody, body: req.body, signatureValid });
-      log.info?.('[adex webhook]', req.body?.event, JSON.stringify(r));
+      const r = await orders.handleWebhook({ rawBody: req.rawBody, body: req.body });
+      log.info?.('[mangofy webhook]', JSON.stringify(r));
     } catch (e) {
-      log.error?.('[adex webhook] erro', e);
+      log.error?.('[mangofy webhook] erro', e);
     }
+  });
+
+  // Conferência da configuração: diz o que falta, sem nunca mostrar valores.
+  let outboundIp = '';
+  app.get('/setup', rateLimit(30, 10 * 60_000), async (req, res) => {
+    if (!outboundIp) {
+      try { outboundIp = (await (await fetch('https://api.ipify.org?format=json', { signal: AbortSignal.timeout(5000) })).json()).ip || ''; } catch { /* sem IP */ }
+    }
+    let auth = { ok: false, httpStatus: 0 };
+    try { auth = (await gateway.authStatus?.()) || auth; } catch { auth = { ok: false, httpStatus: -1 }; }
+    res.set('Cache-Control', 'no-store').json({
+      MANGOFY_API_KEY: config.gateway.apiKey ? 'preenchida' : 'TROCAR',
+      MANGOFY_STORE_CODE: config.gateway.storeCode ? 'preenchida' : 'TROCAR',
+      UTMIFY_API_TOKEN: config.utmify.apiToken ? 'preenchida' : 'TROCAR',
+      chave_aceita_pela_mangofy: auth.ok ? 'sim' : `nao (HTTP ${auth.httpStatus})`,
+      ip_de_saida_para_liberar_se_pedirem: outboundIp || '?',
+      postback: config.gateway.webhookUrl || '(sem endereço público)',
+    });
   });
 
   // Eventos do navegador → API de Conversões da Meta (com o mesmo event_id do Pixel, para deduplicar).
@@ -209,8 +218,8 @@ export function createApp({ config = loadConfig(), deps = {}, log = console } = 
 
   app.post('/api/public/truckbar-photo', (_req, res) => res.status(404).json({ error: 'indisponível' }));
 
-  // Modo de teste (ADEX_MOCK=true): simula o pagamento de um pedido.
-  if (config.adex.mock) {
+  // Modo de teste (GATEWAY_MOCK=true): simula o pagamento de um pedido.
+  if (config.gateway.mock) {
     app.post('/api/dev/simulate-payment', jsonBody, async (req, res) => {
       try {
         const o = await orders.simulatePaid(req.body?.orderId);
@@ -232,7 +241,7 @@ export function createApp({ config = loadConfig(), deps = {}, log = console } = 
   app.get('/api/admin/orders', adminAuth, (req, res) => {
     res.json(orders.listOrders({ limit: Math.min(Number(req.query.limit) || 100, 500), status: req.query.status || undefined }));
   });
-  // Gera um Pix de teste (R$ 1 a R$ 50) para validar Adex + webhook sem mexer no preço do produto.
+  // Gera um Pix de teste (R$ 1 a R$ 50) para validar MangoFy + webhook sem mexer no preço do produto.
   app.post('/api/admin/test-pix', adminAuth, jsonBody, async (req, res) => {
     try {
       res.json(await orders.createTestPix({ amountCents: req.body?.amountCents ?? 100, customer: req.body?.customer }));

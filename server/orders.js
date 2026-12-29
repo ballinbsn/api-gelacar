@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { priceOrder, OrderError } from './pricing.js';
 import { buildUnits, describeUnit } from './personalization.js';
-import { mapAdexStatus } from './adex.js';
+import { mapStatus } from './mangofy.js';
 import { emvAmountCents } from './emv.js';
 import { buildUserData, fbcFromClickId } from './meta.js';
 
@@ -70,7 +70,7 @@ function rowToOrder(r) {
   };
 }
 
-// CRC16-CCITT do BR Code (usado só no modo de teste ADEX_MOCK).
+// CRC16-CCITT do BR Code (usado só no modo de teste GATEWAY_MOCK).
 function crc16(str) {
   let crc = 0xffff;
   for (let i = 0; i < str.length; i++) {
@@ -87,7 +87,7 @@ function mockPixCode(amountCents, orderId) {
   return body + crc16(body);
 }
 
-export function createOrderService({ config, db, adex, meta, utmify, log = console }) {
+export function createOrderService({ config, db, gateway, meta, utmify, log = console }) {
   const q = {
     byId: db.prepare('SELECT * FROM orders WHERE id = ?'),
     byAttempt: db.prepare('SELECT * FROM orders WHERE attempt_id = ?'),
@@ -237,38 +237,40 @@ export function createOrderService({ config, db, adex, meta, utmify, log = conso
       q.insert.run(
         id, attemptId, ts, ts, priced.total, priced.subtotal, priced.shipping, priced.shippingMethod, priced.pixDiscount,
         priced.coupon, priced.couponDiscount, priced.gift, json(customer), json(address), json(orderItems), json(units),
-        units.length, complete ? 1 : 0, json(tracking), json(client), 'adex', json(warnings),
+        units.length, complete ? 1 : 0, json(tracking), json(client), 'mangofy', json(warnings),
       );
     } catch (e) {
       if (/UNIQUE/i.test(String(e.message))) return createOrder(body, ctx); // corrida: cai no ramo "existente"
       throw e;
     }
 
-    // Título visível no painel da Adex: produto + o que produzir (cada unidade) + id do pedido.
+    // Título visível no painel da MangoFy: produto + o que produzir (cada unidade) + id do pedido.
     const unitsText = units.map((u) => `U${u.n}: ${(u.brand_model_text || `${u.brand} ${u.model}`).trim()} ${u.year ? u.year + ' ' : ''}${u.color} ${u.side} placa ${u.plate_name}${u.photo_id ? ' foto:' + u.photo_id : ''}`).join(' | ');
     const title = `GelaCar ${units.length}un - ${unitsText} (${id})`.slice(0, 250);
     for (const pid of photoIds) q.attachUpload.run(id, pid);
     let pix;
     try {
-      if (config.adex.mock) {
+      if (config.gateway.mock) {
         pix = { transactionId: `mock-${id}`, status: 'pending', code: mockPixCode(priced.total, id), expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() };
       } else {
-        if (!adex.configured()) throw Object.assign(new Error('adex_not_configured'), { detail: 'ADEX_PUBLIC_KEY/ADEX_SECRET_KEY ausentes' });
-        pix = await adex.createPix({
+        if (!gateway.configured()) throw Object.assign(new Error('gateway_not_configured'), { detail: 'MANGOFY_API_KEY/MANGOFY_STORE_CODE ausentes' });
+        pix = await gateway.createPix({
           orderId: id,
           amountCents: priced.total,
           customer,
           address,
           title,
-          document: { number: customer.document, type: customer.documentType.toLowerCase() },
+          ip: client.ip,
+          userAgent: client.user_agent,
+          tracking,
         });
       }
-      if (!pix.code) throw Object.assign(new Error('no_pix_code'), { detail: 'Adex não devolveu o código Pix' });
-      if (config.adex.verifyEmv) {
+      if (!pix.code) throw Object.assign(new Error('no_pix_code'), { detail: 'MangoFy não devolveu o código Pix' });
+      if (config.gateway.verifyEmv) {
         const embedded = emvAmountCents(pix.code);
         if (embedded !== null && embedded !== priced.total) {
           throw Object.assign(new Error('emv_amount_mismatch'), {
-            detail: `valor no Pix=${embedded} centavos, esperado=${priced.total}. Revise ADEX_AMOUNT_UNIT (reais|cents).`,
+            detail: `valor no Pix=${embedded} centavos, esperado=${priced.total}.`,
           });
         }
       }
@@ -291,7 +293,7 @@ export function createOrderService({ config, db, adex, meta, utmify, log = conso
     return responseFor(order);
   }
 
-  // Pix de teste com valor livre (protegido por ADMIN_TOKEN na rota). Mesmo caminho real da Adex e do webhook.
+  // Pix de teste com valor livre (protegido por ADMIN_TOKEN na rota). Mesmo caminho real da MangoFy e do webhook.
   async function createTestPix({ amountCents = 100, customer: c = {} } = {}) {
     amountCents = Math.floor(Number(amountCents));
     if (!(amountCents >= 100 && amountCents <= 5000)) throw new OrderError('bad_amount', 'Valor de teste deve ficar entre R$ 1,00 e R$ 50,00');
@@ -302,20 +304,20 @@ export function createOrderService({ config, db, adex, meta, utmify, log = conso
     const ts = nowIso();
     q.insert.run(id, `test-${id}`, ts, ts, amountCents, amountCents, 0, 'correios', 0, null, 0, 0, json(customer), json(address),
       json([{ id: 'teste', slug: 'teste', title: 'TESTE de Pix GelaCar', quantity: 1, kitQty: 1, unitPriceCents: amountCents, units: 0, variant: null }]),
-      json([]), 0, 0, json({}), json({ test: true }), 'adex', json(['PEDIDO DE TESTE']));
+      json([]), 0, 0, json({}), json({ test: true }), 'mangofy', json(['PEDIDO DE TESTE']));
     let pix;
     try {
-      if (config.adex.mock) pix = { transactionId: `mock-${id}`, code: mockPixCode(amountCents, id), expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() };
+      if (config.gateway.mock) pix = { transactionId: `mock-${id}`, code: mockPixCode(amountCents, id), expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() };
       else {
-        if (!adex.configured()) throw Object.assign(new Error('adex_not_configured'), { detail: 'ADEX_PUBLIC_KEY/ADEX_SECRET_KEY ausentes' });
-        pix = await adex.createPix({ orderId: id, amountCents, customer, address, title: `TESTE Pix GelaCar (${id})`, document: { number: customer.document, type: 'cpf' } });
+        if (!gateway.configured()) throw Object.assign(new Error('gateway_not_configured'), { detail: 'MANGOFY_API_KEY/MANGOFY_STORE_CODE ausentes' });
+        pix = await gateway.createPix({ orderId: id, amountCents, customer, address, title: `TESTE Pix GelaCar (${id})`, document: { number: customer.document, type: 'cpf' } });
       }
-      if (!pix.code) throw Object.assign(new Error('no_pix_code'), { detail: 'Adex não devolveu o código Pix' });
+      if (!pix.code) throw Object.assign(new Error('no_pix_code'), { detail: 'MangoFy não devolveu o código Pix' });
       const embedded = emvAmountCents(pix.code);
-      if (config.adex.verifyEmv && embedded !== null && embedded !== amountCents) throw Object.assign(new Error('emv_amount_mismatch'), { detail: `valor no Pix=${embedded} centavos, esperado=${amountCents}` });
+      if (config.gateway.verifyEmv && embedded !== null && embedded !== amountCents) throw Object.assign(new Error('emv_amount_mismatch'), { detail: `valor no Pix=${embedded} centavos, esperado=${amountCents}` });
     } catch (e) {
       q.failCreate.run(`test-${id}:failed:${Date.now()}`, json(['PEDIDO DE TESTE', `falha: ${e.message}`]), nowIso(), id);
-      throw new OrderError('gateway_error', `Adex recusou o Pix de teste: ${e.message}${e.detail ? ' ' + JSON.stringify(e.detail).slice(0, 300) : ''}`, 502);
+      throw new OrderError('gateway_error', `MangoFy recusou o Pix de teste: ${e.message}${e.detail ? ' ' + JSON.stringify(e.detail).slice(0, 300) : ''}`, 502);
     }
     q.setGateway.run(pix.transactionId, pix.code, pix.expiresAt, nowIso(), id);
     return { orderId: id, gatewayId: pix.transactionId, amountCents, pixCode: pix.code, expiresAt: pix.expiresAt };
@@ -364,7 +366,7 @@ export function createOrderService({ config, db, adex, meta, utmify, log = conso
     }
   }
 
-  // Aplica um status confirmado (consulta autenticada à Adex) ao pedido. Idempotente.
+  // Aplica um status confirmado (consulta autenticada à MangoFy) ao pedido. Idempotente.
   async function applyStatus(order, mapped) {
     if (!order) return null;
     if (mapped === 'PAID') {
@@ -385,10 +387,10 @@ export function createOrderService({ config, db, adex, meta, utmify, log = conso
   }
 
   async function refreshFromGateway(order) {
-    if (!order.gateway_id || config.adex.mock) return order;
-    const tx = await adex.getTransaction(order.gateway_id);
+    if (!order.gateway_id || config.gateway.mock) return order;
+    const tx = await gateway.getTransaction(order.gateway_id);
     if (!tx) return order;
-    return applyStatus(order, mapAdexStatus(tx.status));
+    return applyStatus(order, mapStatus(tx.status));
   }
 
   // Consulta do navegador (a cada ~5 s). Não dispara mais de 1 consulta por pedido a cada 3 s.
@@ -403,25 +405,25 @@ export function createOrderService({ config, db, adex, meta, utmify, log = conso
       try {
         current = (await refreshFromGateway(order)) || order;
       } catch (e) {
-        log.warn?.('[order] consulta à Adex falhou', order.id, e.message);
+        log.warn?.('[order] consulta à MangoFy falhou', order.id, e.message);
       }
     }
     return { status: current.status === 'PAID' ? 'PAID' : current.status === 'FAILED' ? 'FAILED' : current.status === 'CHARGEBACK' ? 'CHARGEBACK' : 'PENDING' };
   }
 
-  // Webhook da Adex: o corpo nunca decide sozinho; sempre reconsulta a transação.
-  async function handleWebhook({ rawBody, body, signatureValid }) {
+  // Webhook da MangoFy: o corpo nunca decide sozinho; sempre reconsulta a transação.
+  async function handleWebhook({ rawBody, body }) {
     const key = crypto.createHash('sha256').update(rawBody || JSON.stringify(body || {})).digest('hex');
-    const transactionId = body?.data?.transaction_id || body?.data?.id || null;
+    const transactionId = body?.payment_code || body?.data?.payment_code || null;
     let processedBefore = false;
     try {
       db.prepare('INSERT INTO webhook_events (dedupe_key, received_at, event, transaction_id, signature_valid, payload) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(key, nowIso(), body?.event || null, transactionId, signatureValid === null ? null : signatureValid ? 1 : 0, (rawBody || '').slice(0, 20_000));
+        .run(key, nowIso(), body?.payment_status || body?.data?.payment_status || null, transactionId, null, (rawBody || '').slice(0, 20_000));
     } catch (e) {
       if (!/UNIQUE/i.test(String(e.message))) throw e;
       processedBefore = true; // notificação reenviada; o processamento abaixo é idempotente
     }
-    if (!transactionId) return { ok: true, ignored: 'sem transaction_id' };
+    if (!transactionId) return { ok: true, ignored: 'sem payment_code' };
     const order = rowToOrder(q.byGateway.get(String(transactionId)));
     if (!order) return { ok: true, ignored: 'pedido não encontrado' };
     if (order.status === 'PAID' && order.capi_purchase_sent_at && (!utmify.enabled() || order.utmify_paid_sent_at)) {
@@ -444,9 +446,9 @@ export function createOrderService({ config, db, adex, meta, utmify, log = conso
     }
   }
 
-  // Só no modo ADEX_MOCK: simula a confirmação do pagamento.
+  // Só no modo GATEWAY_MOCK: simula a confirmação do pagamento.
   async function simulatePaid(orderId) {
-    if (!config.adex.mock) throw new OrderError('forbidden', 'Disponível apenas com ADEX_MOCK=true', 403);
+    if (!config.gateway.mock) throw new OrderError('forbidden', 'Disponível apenas com GATEWAY_MOCK=true', 403);
     const o = getOrder(orderId);
     if (!o) throw new OrderError('not_found', 'Pedido não encontrado', 404);
     return applyStatus(o, 'PAID');
